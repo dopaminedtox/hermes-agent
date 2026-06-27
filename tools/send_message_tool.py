@@ -653,6 +653,7 @@ async def _send_via_adapter(
         except Exception:
             adapter = None
         if adapter is not None:
+            result = None
             try:
                 metadata = {}
                 if thread_id:
@@ -664,11 +665,31 @@ async def _send_via_adapter(
                 result = await adapter.send(chat_id=chat_id, content=chunk, metadata=metadata)
             except asyncio.CancelledError:
                 raise
+            except RuntimeError as e:
+                # aiohttp sessions are bound to the event loop they were created
+                # on.  When _send_via_adapter is called from a standalone
+                # asyncio.run() context (e.g. cron delivery without a live
+                # gateway loop), using the gateway adapter's session from a
+                # different loop triggers "Timeout context manager should be
+                # used inside a task" — aiohttp's internal timeout tries to use
+                # asyncio.timeout() which requires a proper Task context on the
+                # origin loop.  Clear ``adapter`` to fall through to the
+                # standalone_sender_fn which creates its own session.
+                if "Timeout context manager should be used inside a task" in str(e):
+                    logger.debug(
+                        "Live adapter unavailable (cross-loop aiohttp session) "
+                        "for %s — falling back to standalone sender",
+                        platform_name,
+                    )
+                    adapter = None
+                else:
+                    return {"error": f"Plugin platform send failed: {e}"}
             except Exception as e:
                 return {"error": f"Plugin platform send failed: {e}"}
-            if result.success:
-                return {"success": True, "message_id": result.message_id}
-            return {"error": f"Adapter send failed: {result.error}"}
+            if adapter is not None:
+                if result.success:
+                    return {"success": True, "message_id": result.message_id}
+                return {"error": f"Adapter send failed: {result.error}"}
 
     entry = None
     try:
