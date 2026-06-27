@@ -653,6 +653,7 @@ async def _send_via_adapter(
         except Exception:
             adapter = None
         if adapter is not None:
+            result = None
             try:
                 metadata = {}
                 if thread_id:
@@ -664,11 +665,17 @@ async def _send_via_adapter(
                 result = await adapter.send(chat_id=chat_id, content=chunk, metadata=metadata)
             except asyncio.CancelledError:
                 raise
+            except RuntimeError as e:
+                if "Timeout context manager should be used inside a task" in str(e):
+                    adapter = None  # cross-loop session, fall through to standalone_sender_fn
+                else:
+                    return {"error": f"Plugin platform send failed: {e}"}
             except Exception as e:
                 return {"error": f"Plugin platform send failed: {e}"}
-            if result.success:
-                return {"success": True, "message_id": result.message_id}
-            return {"error": f"Adapter send failed: {result.error}"}
+            if adapter is not None:
+                if result.success:
+                    return {"success": True, "message_id": result.message_id}
+                return {"error": f"Adapter send failed: {result.error}"}
 
     entry = None
     try:
